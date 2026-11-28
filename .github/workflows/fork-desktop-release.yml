@@ -379,10 +379,22 @@ jobs:
           ls -lh
           cat SHA256SUMS.txt
 
-          tag="v${VERSION_NAME}-fork.${RUN_NUMBER}"
-          gh release create "${tag}" * \
-            --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" \
-            --title "Nubio Desktop ${VERSION_NAME} (Fork #${RUN_NUMBER})" \
-            --notes "Automated fork build for Windows (.msi) and Linux (.deb / .AppImage)." \
-            --prerelease
+          tag="v${VERSION_NAME}"
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${tag}" * \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber
+            gh release edit "${tag}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "Nubio Desktop ${VERSION_NAME}" \
+              --notes "Automated fork build #${RUN_NUMBER} for Windows (.msi) and Linux (.deb / .AppImage)." \
+              --prerelease
+          else
+            gh release create "${tag}" * \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "Nubio Desktop ${VERSION_NAME}" \
+              --notes "Automated fork build #${RUN_NUMBER} for Windows (.msi) and Linux (.deb / .AppImage)." \
+              --prerelease
+          fi
