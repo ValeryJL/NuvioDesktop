@@ -2733,6 +2733,8 @@
     <string name="settings_security_email_change_sent">Confirmation sent. Check your inbox to complete the email change.</string>
     <string name="settings_security_email_change_failed">Could not request email change.</string>
     <string name="settings_security_save_action">Save</string>
+    <string name="settings_trakt_mirror_nuvio_sync">Mirror Trakt sync to Nuvio Sync</string>
+    <string name="settings_trakt_mirror_nuvio_sync_description">Keep a replica of Trakt playback progress, watched history, and completions backed up in Nuvio Sync</string>
     <string name="watch_history_title">Watch history</string>
     <string name="watch_history_search_placeholder">Search history</string>
     <string name="watch_history_filter_all">All</string>

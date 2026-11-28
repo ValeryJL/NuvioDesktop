@@ -67,6 +67,7 @@ actual fun PlatformPlayerSurface(
     onInitialPositionHandled: (key: String, handled: Boolean) -> Unit,
     onControllerReady: (PlayerEngineController) -> Unit,
     onSnapshot: (PlayerPlaybackSnapshot) -> Unit,
+    onLifecycleCheckpoint: (PlayerPlaybackSnapshot, shouldStopPlayback: Boolean) -> Unit,
     onError: (String?) -> Unit,
     sourceAvailable: Boolean,
 ) {
@@ -92,6 +93,7 @@ actual fun PlatformPlayerSurface(
             onInitialPositionHandled = onInitialPositionHandled,
             onControllerReady = onControllerReady,
             onSnapshot = onSnapshot,
+            onLifecycleCheckpoint = onLifecycleCheckpoint,
             onError = onError,
         )
         return
@@ -125,6 +127,7 @@ private fun NativePlayerSurface(
     onInitialPositionHandled: (key: String, handled: Boolean) -> Unit,
     onControllerReady: (PlayerEngineController) -> Unit,
     onSnapshot: (PlayerPlaybackSnapshot) -> Unit,
+    onLifecycleCheckpoint: (PlayerPlaybackSnapshot, shouldStopPlayback: Boolean) -> Unit,
     onError: (String?) -> Unit,
 ) {
     val platformDensity = LocalNuvioPlatformDensity.current
@@ -172,6 +175,7 @@ private fun NativePlayerSurface(
     val latestOnPlayerControlsScrubFinished = rememberUpdatedState(onPlayerControlsScrubFinished)
     val latestOnInitialPositionHandled = rememberUpdatedState(onInitialPositionHandled)
     val latestOnError = rememberUpdatedState(onError)
+    val latestOnLifecycleCheckpoint = rememberUpdatedState(onLifecycleCheckpoint)
     val playerSettings by PlayerSettingsRepository.uiState.collectAsState()
     val decoderPriority = playerSettings.decoderPriority
     val nvidiaRtxSuperResolutionEnabled = playerSettings.nvidiaRtxSuperResolutionEnabled
@@ -214,7 +218,12 @@ private fun NativePlayerSurface(
     }
 
     DisposableEffect(controller, sourceAvailable, sourceUrl, playbackHeaders) {
-        onDispose { controller.dispose() }
+        onDispose {
+            if (sourceAvailable && !controller.isReleasing) {
+                latestOnLifecycleCheckpoint.value(controller.snapshot(), true)
+            }
+            controller.dispose()
+        }
     }
 
     // The controls overlay owns the player shortcuts. After alt-tab, desktop
@@ -267,6 +276,9 @@ private fun NativePlayerSurface(
         if (playWhenReady) {
             controller.play()
         } else {
+            if (!controller.isReleasing) {
+                latestOnLifecycleCheckpoint.value(controller.snapshot(), false)
+            }
             controller.pause()
         }
     }

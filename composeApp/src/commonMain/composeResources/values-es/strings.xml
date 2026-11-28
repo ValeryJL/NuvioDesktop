@@ -2607,6 +2607,8 @@
     <string name="settings_security_email_change_sent">Confirmación enviada. Revisá tu correo para completar el cambio.</string>
     <string name="settings_security_email_change_failed">No se pudo solicitar el cambio de correo.</string>
     <string name="settings_security_save_action">Guardar</string>
+    <string name="settings_trakt_mirror_nuvio_sync">Replicar Trakt en Nuvio Sync</string>
+    <string name="settings_trakt_mirror_nuvio_sync_description">Guarda en Nuvio Sync una copia de tu progreso, historial visto y completados de Trakt como respaldo</string>
     <string name="watch_history_title">Historial</string>
     <string name="watch_history_search_placeholder">Buscar en el historial</string>
     <string name="watch_history_filter_all">Todos</string>

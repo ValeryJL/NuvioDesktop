@@ -57,6 +57,7 @@ import com.nuvio.app.isDesktop
 import com.nuvio.app.features.player.skip.internalSkipAction
 import com.nuvio.app.features.servers.ServerStreams
 import com.nuvio.app.features.streams.streamAddonInstanceId
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.isIos
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -621,6 +622,9 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         if (renderPlayerSurface) {
             val surfaceSource = currentPlayerSurfaceSource
             val sourceAvailable = surfaceSource != null
+            val lifecycleProgressHandler = remember(playbackKey, surfaceSource?.sourceUrl) {
+                PlayerLifecycleProgressHandler()
+            }
             PlatformPlayerSurface(
                 sourceUrl = surfaceSource?.sourceUrl.orEmpty(),
                 sourceAvailable = sourceAvailable,
@@ -663,6 +667,18 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                     if (snapshot.isEnded) {
                         shouldPlay = false
                         controlsVisible = !playerControlsLocked
+                    }
+                },
+                onLifecycleCheckpoint = { snapshot, shouldStopPlayback ->
+                    if (!sourceAvailable) return@PlatformPlayerSurface
+                    lifecycleProgressHandler.flush(snapshot, shouldStopPlayback) { latest, stopScrobble ->
+                        if (!updatePlaybackSnapshot(latest)) return@flush false
+                        val durable = WatchProgressRepository.flushPlaybackProgress(
+                            session = playbackSession,
+                            snapshot = latest,
+                        )
+                        if (durable && stopScrobble) emitStopScrobbleForCurrentProgress()
+                        durable
                     }
                 },
                 onError = { message ->
