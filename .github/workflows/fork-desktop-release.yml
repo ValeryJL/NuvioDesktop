@@ -362,11 +362,19 @@ jobs:
       - name: Generate SHA-256 checksums and publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_SHA: ${{ github.sha }}
           VERSION_NAME: ${{ needs.tests.outputs.version }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          cd dist
+          mkdir -p release_assets
+          find dist -type f \( -name '*.msi' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' \) -exec mv -f -t release_assets {} +
+          cd release_assets
+          if ! compgen -G "*" > /dev/null; then
+            echo "No release installer files found in dist:" >&2
+            find ../dist -maxdepth 6 >&2
+            exit 1
+          fi
           sha256sum * > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
@@ -374,6 +382,7 @@ jobs:
           tag="v${VERSION_NAME}-fork.${RUN_NUMBER}"
           gh release create "${tag}" * \
             --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
             --title "Nubio Desktop ${VERSION_NAME} (Fork #${RUN_NUMBER})" \
             --notes "Automated fork build for Windows (.msi) and Linux (.deb / .AppImage)." \
             --prerelease
