@@ -1,0 +1,371 @@
+name: Fork Desktop Release
+
+on:
+  push:
+    branches:
+      - feat/fork-desktop
+  workflow_dispatch:
+    inputs:
+      run_macos:
+        description: Build unsigned macOS DMG (optional)
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-desktop-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WEBVIEW2_VERSION: '1.0.4078.44'
+  APPIMAGETOOL_VERSION: '1.9.1'
+  APPIMAGETOOL_SHA256: 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0'
+
+jobs:
+  tests:
+    name: Desktop unit tests
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Read desktop version metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          version="$(grep -E '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | head -n1 | cut -d'=' -f2- | tr -d '\r')"
+          if [[ -z "${version}" ]]; then
+            echo "VERSION_NAME is missing in composeApp/Configuration/DesktopVersion.properties" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode local.properties
+        env:
+          NUVIO_LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NUVIO_LOCAL_PROPERTIES_BASE64}" ]]; then
+            echo "Missing NUVIO_LOCAL_PROPERTIES_BASE64 secret." >&2
+            exit 1
+          fi
+          printf '%s' "${NUVIO_LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+          sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_(STORE_FILE|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)|NUVIO_MACOS_(SIGNING_IDENTITY|NOTARY_APPLE_ID|NOTARY_TEAM_ID|NOTARY_PASSWORD|NOTARY_KEYCHAIN_PROFILE|NOTARY_KEYCHAIN_PATH))[[:space:]]*=/d' local.properties
+          for key in NUVIO_SUPABASE_URL NUVIO_SUPABASE_ANON_KEY TRAKT_CLIENT_ID; do
+            if ! grep -Eq "^${key}=.+" local.properties; then
+              echo "Missing required property in local.properties: ${key}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Install xvfb for headless desktop UI tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+
+      - name: Run desktop unit tests
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+          JAVA_TOOL_OPTIONS: -Duser.language=en -Duser.country=US
+        run: |
+          chmod +x gradlew
+          xvfb-run -a ./gradlew :composeApp:desktopTest -x buildLinuxPlayerBridge --no-daemon --stacktrace
+
+  windows:
+    name: Windows x64 - MSI
+    needs: tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode local.properties
+        shell: pwsh
+        env:
+          NUVIO_LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:NUVIO_LOCAL_PROPERTIES_BASE64)) {
+            throw "Missing NUVIO_LOCAL_PROPERTIES_BASE64 secret."
+          }
+          $bytes = [Convert]::FromBase64String($env:NUVIO_LOCAL_PROPERTIES_BASE64)
+          $raw = [System.Text.Encoding]::UTF8.GetString($bytes)
+          $filtered = ($raw -split "`r?`n") | Where-Object {
+            $_ -notmatch '^\s*(sdk\.dir|NUVIO_RELEASE_(STORE_FILE|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)|NUVIO_MACOS_(SIGNING_IDENTITY|NOTARY_APPLE_ID|NOTARY_TEAM_ID|NOTARY_PASSWORD|NOTARY_KEYCHAIN_PROFILE|NOTARY_KEYCHAIN_PATH))\s*='
+          }
+          [System.IO.File]::WriteAllText("$(Get-Location)\local.properties", ($filtered -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+
+      - name: Install WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 `
+            -Version $env:WEBVIEW2_VERSION `
+            -OutputDirectory "$env:RUNNER_TEMP\nuget" `
+            -DirectDownload `
+            -NonInteractive `
+            -NoCache
+
+          $webView2Root = Join-Path $env:RUNNER_TEMP "nuget\Microsoft.Web.WebView2.$env:WEBVIEW2_VERSION"
+          $loaderLibrary = Join-Path $webView2Root "build\native\x64\WebView2Loader.dll.lib"
+          if (-not (Test-Path $loaderLibrary)) {
+            throw "WebView2Loader.dll.lib was not found at $loaderLibrary"
+          }
+          "WEBVIEW2_ROOT=$webView2Root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build Windows MSI
+        shell: pwsh
+        run: |
+          & .\gradlew.bat `
+            :composeApp:packageReleaseMsi `
+            "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
+            "-Pcompose.desktop.packaging.checkJdkVendor=false" `
+            --no-configuration-cache `
+            --no-daemon `
+            --stacktrace
+
+      - name: Verify MSI output
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.tests.outputs.version }}
+        run: |
+          $msiPath = "composeApp\build\compose\release-msis\Nubio-Windows-x64-$env:RELEASE_VERSION.msi"
+          if (-not (Test-Path $msiPath)) {
+            Get-ChildItem composeApp\build\compose -Recurse -File | Select-Object FullName
+            throw "Expected MSI was not produced: $msiPath"
+          }
+          Get-Item $msiPath | Select-Object Name, Length
+
+      - name: Upload Windows MSI
+        uses: actions/upload-artifact@v4
+        with:
+          name: nubio-desktop-windows-x64
+          path: composeApp/build/compose/release-msis/Nubio-Windows-x64-${{ needs.tests.outputs.version }}.msi
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    name: Linux x64 - DEB & AppImage
+    needs: tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Install Linux build dependencies
+        run: |
+          bash ./scripts/linux/install-desktop-build-dependencies.sh fakeroot zsync
+
+      - name: Test Linux DEB tooling
+        run: |
+          bash ./scripts/linux/test-linux-deb-tools.sh
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode local.properties
+        env:
+          NUVIO_LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NUVIO_LOCAL_PROPERTIES_BASE64}" ]]; then
+            echo "Missing NUVIO_LOCAL_PROPERTIES_BASE64 secret." >&2
+            exit 1
+          fi
+          printf '%s' "${NUVIO_LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+          sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_(STORE_FILE|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)|NUVIO_MACOS_(SIGNING_IDENTITY|NOTARY_APPLE_ID|NOTARY_TEAM_ID|NOTARY_PASSWORD|NOTARY_KEYCHAIN_PROFILE|NOTARY_KEYCHAIN_PATH))[[:space:]]*=/d' local.properties
+
+      - name: Build and verify Linux DEB
+        env:
+          RELEASE_VERSION: ${{ needs.tests.outputs.version }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew \
+            :composeApp:packageReleaseDeb \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace
+
+          deb_dir="${GITHUB_WORKSPACE}/composeApp/build/compose/binaries/main-release/deb"
+          mapfile -t debs < <(find "${deb_dir}" -maxdepth 1 -type f -name '*.deb' | sort)
+          if [[ "${#debs[@]}" -ne 1 ]]; then
+            echo "Expected exactly one .deb in ${deb_dir}, found ${#debs[@]}." >&2
+            ls -la "${deb_dir}" >&2 || true
+            exit 1
+          fi
+          deb_out="Nubio-Linux-x86_64-${RELEASE_VERSION}.deb"
+          cp "${debs[0]}" "${deb_out}"
+          bash ./scripts/linux/verify-linux-deb.sh "${deb_out}"
+          ls -lh "${deb_out}"
+
+      - name: Build Linux AppImage
+        env:
+          RELEASE_VERSION: ${{ needs.tests.outputs.version }}
+        run: |
+          set -euo pipefail
+          appimagetool_path="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "${appimagetool_path}" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          actual_sha256="$(sha256sum "${appimagetool_path}" | awk '{print $1}')"
+          if [[ "${actual_sha256}" != "${APPIMAGETOOL_SHA256}" ]]; then
+            echo "appimagetool checksum mismatch: ${actual_sha256}" >&2
+            exit 1
+          fi
+          chmod +x "${appimagetool_path}"
+          export APPIMAGETOOL="${appimagetool_path}"
+          export APPIMAGE_WEBSITE_URL="https://github.com/ValeryJL/NuvioDesktop"
+
+          ./gradlew \
+            :composeApp:packageReleaseAppImage \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace
+
+          ls -lh composeApp/build/compose/release-appimages/
+
+      - name: Upload Linux installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: nubio-desktop-linux-x64
+          path: |
+            Nubio-Linux-x86_64-${{ needs.tests.outputs.version }}.deb
+            composeApp/build/compose/release-appimages/Nubio-Linux-x86_64-${{ needs.tests.outputs.version }}.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS arm64 - DMG (optional)
+    needs: tests
+    if: github.event_name == 'workflow_dispatch' && inputs.run_macos == true
+    runs-on: macos-15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode local.properties
+        env:
+          NUVIO_LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NUVIO_LOCAL_PROPERTIES_BASE64}" ]]; then
+            echo "Missing NUVIO_LOCAL_PROPERTIES_BASE64 secret." >&2
+            exit 1
+          fi
+          printf '%s' "${NUVIO_LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+          sed -i '' -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_(STORE_FILE|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)|NUVIO_MACOS_(SIGNING_IDENTITY|NOTARY_APPLE_ID|NOTARY_TEAM_ID|NOTARY_PASSWORD|NOTARY_KEYCHAIN_PROFILE|NOTARY_KEYCHAIN_PATH))[[:space:]]*=/d' local.properties
+
+      - name: Build unsigned macOS DMG
+        env:
+          NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE: ''
+          NUVIO_MACOS_SIGNING_IDENTITY: ''
+        run: |
+          chmod +x gradlew
+          ./gradlew \
+            :composeApp:packageReleaseDmg \
+            "-Pnuvio.macos.arch=arm64" \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: nubio-desktop-macos-arm64
+          path: composeApp/build/compose/release-dmgs/Nubio-macOS-arm64-${{ needs.tests.outputs.version }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish fork prerelease
+    needs: [tests, windows, linux, macos]
+    if: >-
+      always() &&
+      needs.tests.result == 'success' &&
+      needs.windows.result == 'success' &&
+      needs.linux.result == 'success' &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ needs.tests.outputs.version }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+          tag="v${VERSION_NAME}-fork.${RUN_NUMBER}"
+          gh release create "${tag}" * \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Nubio Desktop ${VERSION_NAME} (Fork #${RUN_NUMBER})" \
+            --notes "Automated fork build for Windows (.msi) and Linux (.deb / .AppImage)." \
+            --prerelease
