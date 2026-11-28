@@ -9,25 +9,35 @@ internal data class DownloadPlatformRequest(
 }
 
 internal interface DownloadsTaskHandle {
-    fun cancel()
+    fun cancel(reason: String? = null)
+    fun detachObserver() {}
 }
 
 internal expect object DownloadsPlatformDownloader {
+    val supportsTorrentDownloads: Boolean
+
     fun start(
         request: DownloadPlatformRequest,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
         onSuccess: (localFileUri: String, totalBytes: Long?) -> Unit,
         onFailure: (message: String) -> Unit,
-        onPaused: () -> Unit,
+        onPaused: (reason: String?) -> Unit,
+        forceRecreate: Boolean = false,
     ): DownloadsTaskHandle
 
     fun restoreItem(item: DownloadItem): DownloadItem
+
+    fun reconcileActiveItem(item: DownloadItem): DownloadItem
 
     fun removeFile(localFileUri: String?): Boolean
 
     fun removePartialFile(destinationFileName: String): Boolean
 
     fun resolveLocalFileUri(localFileUri: String?, destinationFileName: String): String?
+
+    fun onWifiOnlyChanged(wifiOnly: Boolean)
+
+    fun availableStorageBytes(): Long?
 
     fun openDownloadsDirectory(): Boolean
 }

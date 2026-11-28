@@ -127,6 +127,7 @@ fun main(args: Array<String>) {
         )
         val fullscreenController = remember { DesktopAppFullscreenController() }
         val closeApplication = {
+            com.nuvio.app.features.downloads.DesktopTorrentDownloadEngine.shutdown()
             P2pStreamingEngine.shutdown()
             DiscordPresenceManager.shutdown()
             SentryInitializer.close()

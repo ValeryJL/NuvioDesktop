@@ -94,6 +94,7 @@ import com.nuvio.app.core.ui.featherArtwork
 import com.nuvio.app.core.ui.rememberArtworkBackdrop
 import com.nuvio.app.core.ui.platformTouchScroll
 import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.downloads.SeasonPackDownloadResolver
 import com.nuvio.app.features.details.MetaScreenSettingsRepository
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -108,6 +109,10 @@ import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.debrid.toastMessage
 import com.nuvio.app.features.details.MetaScreenBackgroundMode
+import com.nuvio.app.features.p2p.P2pConsentDialog
+import com.nuvio.app.features.p2p.P2pSettingsRepository
+import com.nuvio.app.features.p2p.buildP2pMagnetUri
+import com.nuvio.app.features.p2p.normalizeP2pInfoHashOrNull
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
@@ -118,6 +123,7 @@ import com.nuvio.app.navigation.LocalUseNativeNavigation
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import nuvio.composeapp.generated.resources.*
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.core.i18n.localizedEpisodeTitle
 
@@ -167,6 +173,10 @@ fun StreamsScreen(
         DebridSettingsRepository.ensureLoaded()
         DebridSettingsRepository.uiState
     }.collectAsStateWithLifecycle()
+    val p2pSettings by remember {
+        P2pSettingsRepository.ensureLoaded()
+        P2pSettingsRepository.uiState
+    }.collectAsStateWithLifecycle()
     val watchProgressUiState by remember {
         WatchProgressRepository.ensureLoaded()
         WatchProgressRepository.uiState
@@ -191,7 +201,29 @@ fun StreamsScreen(
     val streamLinkCopiedText = stringResource(Res.string.streams_link_copied)
     val noDirectStreamLinkText = stringResource(Res.string.streams_no_direct_link)
     var streamActionsTarget by remember(videoId) { mutableStateOf<StreamActionsTarget?>(null) }
+    var pendingP2pDownloadStream by remember(videoId) { mutableStateOf<StreamItem?>(null) }
+    var pendingP2pOpensSeasonPack by remember(videoId) { mutableStateOf(false) }
+    var seasonPackAnchorStream by remember(videoId) { mutableStateOf<StreamItem?>(null) }
+    var isEnqueuingSeasonPack by remember(videoId) { mutableStateOf(false) }
     val downloadScope = rememberCoroutineScope()
+    fun enqueueStreamDownload(target: StreamItem) {
+        val result = DownloadsRepository.enqueueFromStream(
+            contentType = type,
+            videoId = videoId,
+            parentMetaId = parentMetaId,
+            parentMetaType = parentMetaType,
+            title = title,
+            logo = logo,
+            poster = poster,
+            background = background,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            episodeTitle = episodeTitle,
+            episodeThumbnail = episodeThumbnail,
+            stream = target,
+        )
+        NuvioToastController.show(result.toastMessage())
+    }
     var preferredFilterApplied by remember(videoId) { mutableStateOf(false) }
     val episodeProgress = watchProgressUiState.progressForVideo(
         videoId = videoId,
@@ -356,10 +388,22 @@ fun StreamsScreen(
             useDesktopContextMenu = isDesktop,
             externalPlayerSupported = AppFeaturePolicy.externalPlayerSupported,
             externalPlayerEnabled = AppFeaturePolicy.externalPlayerSupported && playerSettings.externalPlayerEnabled,
-            showDownloadAction = AppFeaturePolicy.downloadsEnabled,
+            showDownloadAction = AppFeaturePolicy.downloadsEnabled &&
+                streamActionsTarget?.stream?.isSupportedDownload(
+                    debridEnabled = debridSettings.canResolvePlayableLinks,
+                ) == true,
+            showDownloadSeasonAction = AppFeaturePolicy.downloadsEnabled &&
+                SeasonPackDownloadResolver.supportsSeasonPackLookup(
+                    stream = streamActionsTarget?.stream,
+                    isEpisode = isEpisode,
+                    debridEnabled = debridSettings.canResolvePlayableLinks,
+                ),
             onDismiss = { streamActionsTarget = null },
             onCopyLink = { stream ->
                 val directUrl = stream.playableDirectUrl ?: stream.externalOpenUrl
+                val magnetUri = stream.torrentMagnetUri ?: normalizeP2pInfoHashOrNull(stream.p2pInfoHash)?.let { hash ->
+                    buildP2pMagnetUri(hash, stream.p2pTrackers)
+                }
                 if (!directUrl.isNullOrBlank()) {
                     clipboardManager.setText(AnnotatedString(directUrl))
                     NuvioToastController.show(streamLinkCopiedText)
@@ -388,6 +432,9 @@ fun StreamsScreen(
                             }
                         }
                     }
+                } else if (!magnetUri.isNullOrBlank()) {
+                    clipboardManager.setText(AnnotatedString(magnetUri))
+                    NuvioToastController.show(streamLinkCopiedText)
                 } else {
                     NuvioToastController.show(noDirectStreamLinkText)
                 }
@@ -402,22 +449,7 @@ fun StreamsScreen(
                         )
                         when (resolved) {
                             is DirectDebridPlayableResult.Success -> {
-                                val result = DownloadsRepository.enqueueFromStream(
-                                    contentType = type,
-                                    videoId = videoId,
-                                    parentMetaId = parentMetaId,
-                                    parentMetaType = parentMetaType,
-                                    title = title,
-                                    logo = logo,
-                                    poster = poster,
-                                    background = background,
-                                    seasonNumber = seasonNumber,
-                                    episodeNumber = episodeNumber,
-                                    episodeTitle = episodeTitle,
-                                    episodeThumbnail = episodeThumbnail,
-                                    stream = resolved.stream,
-                                )
-                                NuvioToastController.show(result.toastMessage())
+                                enqueueStreamDownload(resolved.stream)
                             }
                             else -> {
                                 val message = resolved.toastMessage()
@@ -427,23 +459,22 @@ fun StreamsScreen(
                             }
                         }
                     }
+                } else if (stream.isSupportedTorrentDownload() && !p2pSettings.p2pEnabled) {
+                    pendingP2pOpensSeasonPack = false
+                    pendingP2pDownloadStream = stream
                 } else {
-                    val result = DownloadsRepository.enqueueFromStream(
-                        contentType = type,
-                        videoId = videoId,
-                        parentMetaId = parentMetaId,
-                        parentMetaType = parentMetaType,
-                        title = title,
-                        logo = logo,
-                        poster = poster,
-                        background = background,
-                        seasonNumber = seasonNumber,
-                        episodeNumber = episodeNumber,
-                        episodeTitle = episodeTitle,
-                        episodeThumbnail = episodeThumbnail,
-                        stream = stream,
-                    )
-                    NuvioToastController.show(result.toastMessage())
+                    enqueueStreamDownload(stream)
+                }
+            },
+            onDownloadSeasonPack = { stream ->
+                if (!DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream) &&
+                    stream.isSupportedTorrentDownload() &&
+                    !p2pSettings.p2pEnabled
+                ) {
+                    pendingP2pOpensSeasonPack = true
+                    pendingP2pDownloadStream = stream
+                } else {
+                    seasonPackAnchorStream = stream
                 }
             },
             onOpen = { stream, openExternally ->
@@ -455,6 +486,93 @@ fun StreamsScreen(
                 )
             },
         )
+        SeasonPackDownloadDialog(
+            anchorStream = seasonPackAnchorStream,
+            type = type,
+            parentMetaId = parentMetaId,
+            parentMetaType = parentMetaType,
+            currentVideoId = videoId,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            episodeTitle = episodeTitle,
+            episodeThumbnail = episodeThumbnail,
+            isSubmitting = isEnqueuingSeasonPack,
+            onConfirm = { selections ->
+                if (isEnqueuingSeasonPack) return@SeasonPackDownloadDialog
+                isEnqueuingSeasonPack = true
+                downloadScope.launch {
+                    try {
+                        val summary = SeasonPackDownloadResolver.resolveAndEnqueueSelections(
+                            contentType = type,
+                            parentMetaId = parentMetaId,
+                            parentMetaType = parentMetaType,
+                            title = title,
+                            logo = logo,
+                            poster = poster,
+                            background = background,
+                            selections = selections,
+                        )
+                        val totalEnqueued = summary.startedCount + summary.queuedCount
+                        val toastText = when {
+                            totalEnqueued == 0 && summary.insufficientStorageCount > 0 ->
+                                getString(Res.string.downloads_season_pack_batch_insufficient_storage)
+                            totalEnqueued == 0 -> getString(Res.string.downloads_season_pack_batch_failed)
+                            summary.insufficientStorageCount > 0 &&
+                                summary.insufficientStorageCount == summary.failedCount -> getString(
+                                Res.string.downloads_season_pack_batch_partial_storage,
+                                totalEnqueued,
+                                selections.size,
+                                summary.insufficientStorageCount,
+                            )
+                            summary.failedCount > 0 -> getString(
+                                Res.string.downloads_season_pack_batch_partial,
+                                totalEnqueued,
+                                selections.size,
+                                summary.failedCount,
+                            )
+                            summary.startedCount > 0 && summary.queuedCount > 0 -> getString(
+                                Res.string.downloads_season_pack_batch_started,
+                                summary.startedCount,
+                                summary.queuedCount,
+                            )
+                            summary.queuedCount > 0 -> getString(
+                                Res.string.downloads_season_pack_batch_all_queued,
+                                summary.queuedCount,
+                            )
+                            else -> getString(Res.string.downloads_enqueue_started)
+                        }
+                        NuvioToastController.show(toastText)
+                        seasonPackAnchorStream = null
+                    } finally {
+                        isEnqueuingSeasonPack = false
+                    }
+                }
+            },
+            onDismiss = {
+                if (!isEnqueuingSeasonPack) {
+                    seasonPackAnchorStream = null
+                }
+            },
+        )
+        pendingP2pDownloadStream?.let { torrentStream ->
+            P2pConsentDialog(
+                onEnableP2p = {
+                    P2pSettingsRepository.setP2pEnabled(true)
+                    val openSeasonPack = pendingP2pOpensSeasonPack
+                    pendingP2pDownloadStream = null
+                    pendingP2pOpensSeasonPack = false
+                    if (openSeasonPack) {
+                        seasonPackAnchorStream = torrentStream
+                    } else {
+                        enqueueStreamDownload(torrentStream)
+                    }
+                },
+                onDismiss = {
+                    pendingP2pDownloadStream = null
+                    pendingP2pOpensSeasonPack = false
+                },
+            )
+        }
     }
 }
 
@@ -1130,9 +1248,11 @@ private fun StreamActionsHost(
     externalPlayerSupported: Boolean,
     externalPlayerEnabled: Boolean,
     showDownloadAction: Boolean,
+    showDownloadSeasonAction: Boolean,
     onDismiss: () -> Unit,
     onCopyLink: (StreamItem) -> Unit,
     onDownload: (StreamItem) -> Unit,
+    onDownloadSeasonPack: (StreamItem) -> Unit,
     onOpen: (StreamItem, openExternally: Boolean) -> Unit,
 ) {
     if (target == null) return
@@ -1145,9 +1265,11 @@ private fun StreamActionsHost(
             externalPlayerSupported = externalPlayerSupported,
             externalPlayerEnabled = externalPlayerEnabled,
             showDownloadAction = showDownloadAction,
+            showDownloadSeasonAction = showDownloadSeasonAction,
             onDismiss = onDismiss,
             onCopyLink = onCopyLink,
             onDownload = onDownload,
+            onDownloadSeasonPack = onDownloadSeasonPack,
             onOpen = onOpen,
         )
     } else {
@@ -1156,9 +1278,11 @@ private fun StreamActionsHost(
             externalPlayerSupported = externalPlayerSupported,
             externalPlayerEnabled = externalPlayerEnabled,
             showDownloadAction = showDownloadAction,
+            showDownloadSeasonAction = showDownloadSeasonAction,
             onDismiss = onDismiss,
             onCopyLink = onCopyLink,
             onDownload = onDownload,
+            onDownloadSeasonPack = onDownloadSeasonPack,
             onOpen = onOpen,
         )
     }
@@ -1177,9 +1301,11 @@ private fun DesktopStreamActionsMenu(
     externalPlayerSupported: Boolean,
     externalPlayerEnabled: Boolean,
     showDownloadAction: Boolean,
+    showDownloadSeasonAction: Boolean,
     onDismiss: () -> Unit,
     onCopyLink: (StreamItem) -> Unit,
     onDownload: (StreamItem) -> Unit,
+    onDownloadSeasonPack: (StreamItem) -> Unit,
     onOpen: (StreamItem, openExternally: Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -1214,6 +1340,15 @@ private fun DesktopStreamActionsMenu(
                     icon = Icons.Rounded.Download,
                     title = stringResource(Res.string.streams_download_file),
                     onClick = { onDownload(stream) },
+                ),
+            )
+        }
+        if (showDownloadSeasonAction) {
+            add(
+                DesktopStreamAction(
+                    icon = Icons.Rounded.Download,
+                    title = stringResource(Res.string.streams_download_season_episodes),
+                    onClick = { onDownloadSeasonPack(stream) },
                 ),
             )
         }
@@ -1354,9 +1489,11 @@ private fun StreamActionsSheet(
     externalPlayerSupported: Boolean,
     externalPlayerEnabled: Boolean,
     showDownloadAction: Boolean,
+    showDownloadSeasonAction: Boolean,
     onDismiss: () -> Unit,
     onCopyLink: (StreamItem) -> Unit,
     onDownload: (StreamItem) -> Unit,
+    onDownloadSeasonPack: (StreamItem) -> Unit,
     onOpen: (StreamItem, openExternally: Boolean) -> Unit,
 ) {
     if (stream == null) return
@@ -1439,6 +1576,18 @@ private fun StreamActionsSheet(
                     title = stringResource(Res.string.streams_download_file),
                     onClick = {
                         onDownload(stream)
+                        coroutineScope.launch {
+                            dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
+                        }
+                    },
+                )
+            }
+            if (showDownloadSeasonAction) {
+                NuvioBottomSheetActionRow(
+                    icon = Icons.Rounded.Download,
+                    title = stringResource(Res.string.streams_download_season_episodes),
+                    onClick = {
+                        onDownloadSeasonPack(stream)
                         coroutineScope.launch {
                             dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
                         }

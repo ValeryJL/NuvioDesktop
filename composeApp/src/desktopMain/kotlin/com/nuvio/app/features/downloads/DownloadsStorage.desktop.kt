@@ -12,4 +12,8 @@ internal actual object DownloadsStorage {
     actual fun savePayload(payload: String) {
         store.putString(ProfileScopedKey.of("downloads"), payload)
     }
+
+    actual fun loadWifiOnly(): Boolean = false
+
+    actual fun saveWifiOnly(enabled: Boolean) = Unit
 }

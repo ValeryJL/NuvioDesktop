@@ -1,15 +1,18 @@
 package com.nuvio.app.features.downloads
 
+import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.storage.DesktopStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.io.File
 import java.io.FileOutputStream
@@ -27,6 +30,9 @@ private val desktopDownloadHttpClient: HttpClient = HttpClient.newBuilder()
     .build()
 
 internal actual object DownloadsPlatformDownloader {
+    actual val supportsTorrentDownloads: Boolean
+        get() = AppFeaturePolicy.p2pEnabled
+
     private val downloadsDir: File
         get() = File(DesktopStorage.rootDir.resolve("downloads").also { it.createDirectories() }.toUri())
 
@@ -37,15 +43,24 @@ internal actual object DownloadsPlatformDownloader {
             item
         }
 
+    actual fun reconcileActiveItem(item: DownloadItem): DownloadItem = item
+
+    actual fun onWifiOnlyChanged(wifiOnly: Boolean) = Unit
+
+    actual fun availableStorageBytes(): Long? =
+        downloadsDir.usableSpace.takeIf { it > 0L }
+
     actual fun start(
         request: DownloadPlatformRequest,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
         onSuccess: (localFileUri: String, totalBytes: Long?) -> Unit,
         onFailure: (message: String) -> Unit,
-        onPaused: () -> Unit,
+        onPaused: (reason: String?) -> Unit,
+        forceRecreate: Boolean,
     ): DownloadsTaskHandle {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.IO)
+        val handle = DesktopDownloadsTaskHandle(job)
 
         scope.launch {
             val destination = File(downloadsDir, request.destinationFileName)
@@ -58,7 +73,31 @@ internal actual object DownloadsPlatformDownloader {
             while (true) {
                 val bytesBeforeAttempt = tempFile.partialLength()
                 try {
-                    val totalBytes = transferToTempFile(request, tempFile, onProgress)
+                    val totalBytes = if (request.item.isTorrentDownload) {
+                        transferTorrentToTempFile(
+                            item = request.item,
+                            destinationFile = destination,
+                            tempFile = tempFile,
+                        ) { loopbackUrl, loopbackHeaders, knownSize ->
+                            transferToTempFile(
+                                sourceUrl = loopbackUrl,
+                                sourceHeaders = loopbackHeaders,
+                                tempFile = tempFile,
+                                timeoutSeconds = TORRENT_LOOPBACK_STALL_TIMEOUT_SECONDS,
+                                knownTotalBytesHint = knownSize,
+                                onProgress = onProgress,
+                            )
+                        }
+                    } else {
+                        transferToTempFile(
+                            sourceUrl = request.sourceUrl,
+                            sourceHeaders = request.sourceHeaders,
+                            tempFile = tempFile,
+                            timeoutSeconds = 60L,
+                            knownTotalBytesHint = null,
+                            onProgress = onProgress,
+                        )
+                    }
 
                     if (destination.exists()) {
                         destination.delete()
@@ -68,11 +107,32 @@ internal actual object DownloadsPlatformDownloader {
                         tempFile.delete()
                     }
 
+                    if (request.item.isTorrentDownload) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            DesktopTorrentDownloadEngine.cleanupTorrentArtifactsIfUnused(
+                                infoHash = request.item.torrentInfoHash,
+                                allItems = DownloadsRepository.uiState.value.items,
+                            )
+                        }
+                    }
+
                     val finalSize = destination.length()
                     onSuccess(destination.toURI().toString(), totalBytes ?: finalSize)
                     return@launch
                 } catch (error: CancellationException) {
-                    onPaused()
+                    val cancelReason = handle.cancelReason
+                    if (
+                        request.item.isTorrentDownload &&
+                        (cancelReason == null || cancelReason == DownloadPauseReasons.TRANSFER_CANCELLED)
+                    ) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            DesktopTorrentDownloadEngine.cleanupTorrentArtifactsIfUnused(
+                                infoHash = request.item.torrentInfoHash,
+                                allItems = DownloadsRepository.uiState.value.items,
+                            )
+                        }
+                    }
+                    onPaused(cancelReason)
                     throw error
                 } catch (error: IOException) {
                     if (tempFile.partialLength() > bytesBeforeAttempt) {
@@ -91,7 +151,7 @@ internal actual object DownloadsPlatformDownloader {
             }
         }
 
-        return DesktopDownloadsTaskHandle(job)
+        return handle
     }
 
     actual fun removeFile(localFileUri: String?): Boolean {
@@ -132,20 +192,33 @@ internal actual object DownloadsPlatformDownloader {
 
     /** Downloads into [tempFile], resuming from its current length when possible. Returns the total size if known. */
     private suspend fun transferToTempFile(
-        request: DownloadPlatformRequest,
+        sourceUrl: String,
+        sourceHeaders: Map<String, String>,
         tempFile: File,
+        timeoutSeconds: Long,
+        knownTotalBytesHint: Long?,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
     ): Long? {
         var resumeFromBytes = tempFile.partialLength()
         var attemptedRangeRequest = resumeFromBytes > 0L
-        var response = sendDownloadRequest(request, if (attemptedRangeRequest) resumeFromBytes else null)
+        var response = sendDownloadRequest(
+            sourceUrl = sourceUrl,
+            sourceHeaders = sourceHeaders,
+            rangeStart = if (attemptedRangeRequest) resumeFromBytes else null,
+            timeoutSeconds = timeoutSeconds,
+        )
 
         if (attemptedRangeRequest && response.statusCode() == 416) {
             response.body().close()
             tempFile.delete()
             resumeFromBytes = 0L
             attemptedRangeRequest = false
-            response = sendDownloadRequest(request, null)
+            response = sendDownloadRequest(
+                sourceUrl = sourceUrl,
+                sourceHeaders = sourceHeaders,
+                rangeStart = null,
+                timeoutSeconds = timeoutSeconds,
+            )
         }
 
         val statusCode = response.statusCode()
@@ -169,7 +242,7 @@ internal actual object DownloadsPlatformDownloader {
             isPartialResume = isPartialResume,
             contentRangeHeader = response.headers().firstValue("Content-Range").orElse(null),
             contentLength = response.headers().firstValue("Content-Length").orElse(null)?.toLongOrNull(),
-        )
+        ) ?: knownTotalBytesHint
         var downloadedBytes = startingBytes
         onProgress(downloadedBytes, totalBytes)
         var lastProgressAtNanos = System.nanoTime()
@@ -202,14 +275,16 @@ internal actual object DownloadsPlatformDownloader {
     }
 
     private fun sendDownloadRequest(
-        request: DownloadPlatformRequest,
+        sourceUrl: String,
+        sourceHeaders: Map<String, String>,
         rangeStart: Long?,
+        timeoutSeconds: Long,
     ): HttpResponse<java.io.InputStream> {
         val builder = HttpRequest.newBuilder()
-            .uri(URI(request.sourceUrl))
-            .timeout(Duration.ofSeconds(60))
+            .uri(URI(sourceUrl))
+            .timeout(Duration.ofSeconds(timeoutSeconds))
             .GET()
-        request.sourceHeaders.forEach { (key, value) ->
+        sourceHeaders.forEach { (key, value) ->
             if (key.isNotBlank() && value.isNotBlank()) {
                 builder.header(key, value)
             }
@@ -234,7 +309,12 @@ private fun openDirectoryWithPlatformCommand(directory: File): Boolean {
 private class DesktopDownloadsTaskHandle(
     private val job: Job,
 ) : DownloadsTaskHandle {
-    override fun cancel() {
+    @Volatile
+    var cancelReason: String? = null
+        private set
+
+    override fun cancel(reason: String?) {
+        cancelReason = reason
         job.cancel()
     }
 }
@@ -278,7 +358,7 @@ private fun parseContentRangeTotal(headerValue: String?): Long? {
     val value = headerValue?.trim().orEmpty()
     if (value.isBlank()) return null
     val slashIndex = value.lastIndexOf('/')
-    if (slashIndex == -1 || slashIndex == value.lastIndex) return null
+    if (slashIndex == -1 || slashIndex == value.length) return null
     val totalPart = value.substring(slashIndex + 1).trim()
     if (totalPart == "*") return null
     return totalPart.toLongOrNull()?.takeIf { it > 0L }

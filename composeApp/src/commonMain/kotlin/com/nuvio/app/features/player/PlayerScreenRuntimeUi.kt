@@ -863,38 +863,43 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             onEpisodesClick = if (isSeries) { { openEpisodesPanel() } } else null,
             chapters = chapters,
             onChaptersClick = if (chapters.isNotEmpty()) { { openChaptersPanel() } } else null,
-            onOpenInExternalPlayer = args.onOpenInExternalPlayer
-                ?.takeUnless { ServerStreams.isServerSourceId(activeProviderAddonId) }
-                ?.let { openExternal ->
-                {
-                    val loadedSubtitles = addonSubtitles
-                        .takeIf { it.isNotEmpty() }
-                        ?.map { sub ->
-                            SubtitleInput(
-                                url = sub.url,
-                                name = buildString {
-                                    if (!sub.addonName.isNullOrBlank()) append("[${sub.addonName}] ")
-                                    append(sub.display)
-                                },
-                                lang = sub.language,
-                            )
-                        }
-                    PlayerStreamsRepository.pauseSearchForPlayback()
-                    openExternal(
-                        ExternalPlayerPlaybackRequest(
-                            sourceUrl = activeSourceUrl,
-                            title = title,
-                            streamTitle = activeStreamTitle,
-                            sourceHeaders = activeSourceHeaders,
-                            resumePositionMs = playbackSnapshot.positionMs,
-                            durationMs = playbackSnapshot.durationMs.takeIf { it > 0L },
-                            playbackSession = playbackSession,
-                            subtitles = loadedSubtitles,
-                            season = activeSeasonNumber,
-                            episode = activeEpisodeNumber,
-                            episodeTitle = activeEpisodeTitle,
-                        ),
-                    )
+            onOpenInExternalPlayer = run {
+                val resolvedExternalUrl = (if (activeTorrentInfoHash != null) p2pResolvedSourceUrl else activeSourceUrl)
+                    ?.takeIf { it.isNotBlank() }
+                val openExternal = args.onOpenInExternalPlayer
+                if (openExternal == null || ServerStreams.isServerSourceId(activeProviderAddonId) || resolvedExternalUrl == null) {
+                    null
+                } else {
+                    {
+                        val loadedSubtitles = addonSubtitles
+                            .takeIf { it.isNotEmpty() }
+                            ?.map { sub ->
+                                SubtitleInput(
+                                    url = sub.url,
+                                    name = buildString {
+                                        if (!sub.addonName.isNullOrBlank()) append("[${sub.addonName}] ")
+                                        append(sub.display)
+                                    },
+                                    lang = sub.language,
+                                )
+                            }
+                        PlayerStreamsRepository.pauseSearchForPlayback()
+                        openExternal(
+                            ExternalPlayerPlaybackRequest(
+                                sourceUrl = resolvedExternalUrl,
+                                title = title,
+                                streamTitle = activeStreamTitle,
+                                sourceHeaders = if (activeTorrentInfoHash != null) emptyMap() else activeSourceHeaders,
+                                resumePositionMs = playbackSnapshot.positionMs,
+                                durationMs = playbackSnapshot.durationMs.takeIf { it > 0L },
+                                playbackSession = playbackSession,
+                                subtitles = loadedSubtitles,
+                                season = activeSeasonNumber,
+                                episode = activeEpisodeNumber,
+                                episodeTitle = activeEpisodeTitle,
+                            ),
+                        )
+                    }
                 }
             },
             onSubmitIntroClick = if (
@@ -1600,6 +1605,9 @@ private fun String.shouldLogPlayerControlsEvent(): Boolean {
 }
 
 private fun PlayerScreenRuntime.openInExternalPlayer() {
+    val resolvedExternalUrl = (if (activeTorrentInfoHash != null) p2pResolvedSourceUrl else activeSourceUrl)
+        ?.takeIf { it.isNotBlank() }
+        ?: return
     val openExternal = args.onOpenInExternalPlayer ?: return
     val loadedSubtitles = addonSubtitles
         .takeIf { it.isNotEmpty() }
@@ -1615,10 +1623,10 @@ private fun PlayerScreenRuntime.openInExternalPlayer() {
         }
     openExternal(
         ExternalPlayerPlaybackRequest(
-            sourceUrl = activeSourceUrl,
+            sourceUrl = resolvedExternalUrl,
             title = title,
             streamTitle = activeStreamTitle,
-            sourceHeaders = activeSourceHeaders,
+            sourceHeaders = if (activeTorrentInfoHash != null) emptyMap() else activeSourceHeaders,
             resumePositionMs = playbackSnapshot.positionMs,
             subtitles = loadedSubtitles,
         ),

@@ -25,6 +25,8 @@ import com.nuvio.app.features.debrid.toastMessage
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.p2p.P2pConsentDialog
 import com.nuvio.app.features.p2p.P2pSettingsRepository
+import com.nuvio.app.features.p2p.P2pStreamRequest
+import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.player.PlayerLaunchStore
 import com.nuvio.app.features.player.PlayerSettingsRepository
@@ -93,6 +95,7 @@ internal fun StreamDestination(
     var resolvingDebridStream by rememberSaveable(route.launchId) { mutableStateOf(false) }
     var resolvingYouTubeStream by rememberSaveable(route.launchId) { mutableStateOf(false) }
     var preparingServerStream by remember(route.launchId) { mutableStateOf(false) }
+    var resolvingP2pExternalStream by remember(route.launchId) { mutableStateOf(false) }
     var pendingP2pStreamOpen by remember { mutableStateOf<PendingP2pStreamOpen?>(null) }
     val shouldResolveEpisodeVideoId =
         launch.parentMetaId != null &&
@@ -179,6 +182,7 @@ internal fun StreamDestination(
         resolvedResumePositionMs: Long?,
         resolvedResumeProgressFraction: Float?,
         replaceStreamRoute: Boolean,
+        openExternally: Boolean,
     ) {
         val infoHash = stream.p2pInfoHash ?: return
         val sentinelUrl = p2pSentinelUrl(infoHash, stream.p2pFileIdx)
@@ -210,7 +214,7 @@ internal fun StreamDestination(
                 streamDescription = stream.streamSubtitle,
             )
         }
-        val playerLaunch = PlayerLaunch(
+        val basePlayerLaunch = PlayerLaunch(
             profileId = launch.profileId,
             title = launch.title,
             sourceUrl = sentinelUrl,
@@ -246,10 +250,55 @@ internal fun StreamDestination(
             stream = stream,
         )
 
+        if (openExternally) {
+            if (resolvingP2pExternalStream) return
+            streamRouteScope.launch {
+                resolvingP2pExternalStream = true
+                try {
+                    val localUrl = P2pStreamingEngine.startStream(
+                        P2pStreamRequest(
+                            infoHash = infoHash,
+                            fileIdx = stream.p2pFileIdx,
+                            filename = stream.behaviorHints.filename,
+                            trackers = stream.p2pTrackers,
+                        ),
+                    )
+                    if (!localUrl.isNullOrBlank()) {
+                        val launched = openExternalPlayback(basePlayerLaunch.copy(sourceUrl = localUrl))
+                        if (!launched) {
+                            P2pStreamingEngine.stopStream()
+                        } else {
+                            StreamsRepository.cancelLoading()
+                        }
+                    } else {
+                        P2pStreamingEngine.stopStream()
+                        NuvioToastController.show(
+                            getString(
+                                Res.string.player_error_failed_start_torrent,
+                                getString(Res.string.p2p_error_unknown),
+                            ),
+                        )
+                    }
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    P2pStreamingEngine.stopStream()
+                    NuvioToastController.show(
+                        getString(
+                            Res.string.player_error_failed_start_torrent,
+                            error.message ?: getString(Res.string.p2p_error_unknown),
+                        ),
+                    )
+                } finally {
+                    resolvingP2pExternalStream = false
+                }
+            }
+            return
+        }
+
         autoPlayNavigationStarted = replaceStreamRoute
-        val launchId = PlayerLaunchStore.put(playerLaunch)
+        val launchId = PlayerLaunchStore.put(basePlayerLaunch)
         StreamsRepository.cancelLoading()
-        navController.navigate(PlayerRoute(launchId = launchId, title = playerLaunch.title)) {
+        navController.navigate(PlayerRoute(launchId = launchId, title = basePlayerLaunch.title)) {
             if (replaceStreamRoute) {
                 popUpTo<StreamRoute> { inclusive = true }
             }
@@ -288,6 +337,9 @@ internal fun StreamDestination(
             resolvedResumePositionMs = resolvedResumePositionMs,
             resolvedResumeProgressFraction = resolvedResumeProgressFraction,
             replaceStreamRoute = isAutoPlay,
+            openExternally = !forceInternal &&
+                externalPlayerSupported &&
+                (forceExternal || playerSettings.externalPlayerEnabled),
         )
     }
 
@@ -862,6 +914,9 @@ internal fun StreamDestination(
                         resolvedResumePositionMs = pending.resumePositionMs,
                         resolvedResumeProgressFraction = pending.resumeProgressFraction,
                         replaceStreamRoute = pending.isAutoPlay,
+                        openExternally = !pending.forceInternal &&
+                            externalPlayerSupported &&
+                            (pending.forceExternal || playerSettings.externalPlayerEnabled),
                     )
                 },
                 onDismiss = {
@@ -881,7 +936,7 @@ internal fun StreamDestination(
                 resolvingDebridStream = resolvingDebridStream,
                 resolvingYouTubeStream = resolvingYouTubeStream,
                 onBack = onBack,
-                preparingPlayback = preparingServerStream,
+                preparingPlayback = preparingServerStream || resolvingP2pExternalStream,
             )
         }
     }

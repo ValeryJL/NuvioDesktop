@@ -46,6 +46,8 @@ import nuvio.composeapp.generated.resources.downloads_speed
 import nuvio.composeapp.generated.resources.downloads_status_downloading
 import nuvio.composeapp.generated.resources.downloads_status_failed
 import nuvio.composeapp.generated.resources.downloads_status_paused
+import nuvio.composeapp.generated.resources.downloads_status_queued
+import nuvio.composeapp.generated.resources.downloads_status_waiting_wifi
 import nuvio.composeapp.generated.resources.episodes_cd_watched
 import nuvio.composeapp.generated.resources.home_continue_watching_watched
 import nuvio.composeapp.generated.resources.media_movie
@@ -58,6 +60,7 @@ internal fun ActiveDownloadRow(
     item: DownloadItem,
     speedBytesPerSecond: Long?,
     inShowPage: Boolean,
+    waitingForWifi: Boolean = false,
     onToggle: () -> Unit,
     onOpenActions: () -> Unit,
 ) {
@@ -72,13 +75,24 @@ internal fun ActiveDownloadRow(
         onClick = onOpenActions,
         onLongClick = onOpenActions,
         footer = {
-            if (item.status == DownloadStatus.Failed) {
-                StatusText(
+            when (item.status) {
+                DownloadStatus.Failed -> StatusText(
                     text = item.errorMessage ?: stringResource(Res.string.downloads_status_failed),
                     color = tokens.colors.danger,
+                    maxLines = 3,
                 )
-            } else {
-                StatusText(text = activeStatusText(item, speedBytesPerSecond))
+                DownloadStatus.Paused -> {
+                    StatusText(text = activeStatusText(item, speedBytesPerSecond))
+                    StatusText(
+                        text = formatPauseDiagnostic(item.pauseReason),
+                        color = tokens.colors.danger,
+                        maxLines = 3,
+                    )
+                }
+                DownloadStatus.Queued -> StatusText(
+                    text = stringResource(Res.string.downloads_status_queued),
+                )
+                else -> StatusText(text = activeStatusText(item, speedBytesPerSecond, waitingForWifi = waitingForWifi))
             }
         },
         trailing = {
@@ -282,11 +296,23 @@ private fun TransferButton(
                     )
                 }
                 Icon(
-                    imageVector = if (isDownloading) Icons.Rounded.Pause else Icons.Rounded.Download,
+                    imageVector = if (isDownloading || item.status == DownloadStatus.Queued) {
+                        Icons.Rounded.Pause
+                    } else {
+                        Icons.Rounded.Download
+                    },
                     contentDescription = stringResource(
-                        if (isDownloading) Res.string.compose_action_pause else Res.string.action_resume,
+                        if (isDownloading || item.status == DownloadStatus.Queued) {
+                            Res.string.compose_action_pause
+                        } else {
+                            Res.string.action_resume
+                        },
                     ),
-                    tint = tokens.colors.textPrimary,
+                    tint = if (item.status == DownloadStatus.Queued) {
+                        tokens.colors.textMuted
+                    } else {
+                        tokens.colors.textPrimary
+                    },
                     modifier = Modifier.size(NuvioTokens.Icon.sm),
                 )
             }
@@ -309,18 +335,23 @@ private fun MoreActionsButton(onClick: () -> Unit) {
 private fun StatusText(
     text: String,
     color: Color = MaterialTheme.nuvio.colors.textMuted,
+    maxLines: Int = 1,
 ) {
     Text(
         text = text,
         style = MaterialTheme.nuvioTypeScale.bodySm,
         color = color,
-        maxLines = 1,
+        maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
     )
 }
 
 @Composable
-private fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): String {
+private fun activeStatusText(
+    item: DownloadItem,
+    speedBytesPerSecond: Long?,
+    waitingForWifi: Boolean = false,
+): String {
     val total = item.totalBytes?.takeIf { it > 0L }
     val transferred = if (total != null) {
         "${formatBytes(item.downloadedBytes)} / ${formatBytes(total)}"
@@ -329,6 +360,14 @@ private fun activeStatusText(item: DownloadItem, speedBytesPerSecond: Long?): St
     }
     if (item.status == DownloadStatus.Paused) {
         return stringResource(Res.string.downloads_status_paused, transferred)
+    }
+    if (waitingForWifi && item.status == DownloadStatus.Downloading) {
+        val base = stringResource(Res.string.downloads_status_waiting_wifi)
+        return if (item.downloadedBytes > 0L || total != null) {
+            "$base · $transferred"
+        } else {
+            base
+        }
     }
     val percent = "${(item.progressFraction * 100f).toInt()}%"
     val speed = speedBytesPerSecond?.takeIf { it > 0L }
