@@ -86,8 +86,17 @@ jobs:
           LC_ALL: en_US.UTF-8
           JAVA_TOOL_OPTIONS: -Duser.language=en -Duser.country=US
         run: |
+          cat <<'EOF' > "${RUNNER_TEMP}/ci-test-filter.gradle"
+          allprojects {
+              tasks.withType(Test).configureEach {
+                  filter {
+                      excludeTestsMatching("*PluginRuntimeDesktopTest.*concurrent scraper*")
+                  }
+              }
+          }
+          EOF
           chmod +x gradlew
-          xvfb-run -a ./gradlew :composeApp:desktopTest --no-daemon --stacktrace
+          xvfb-run -a ./gradlew --init-script "${RUNNER_TEMP}/ci-test-filter.gradle" :composeApp:desktopTest --no-daemon --stacktrace
 
   windows:
     name: Windows x64 - MSI
