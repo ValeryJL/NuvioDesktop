@@ -76,10 +76,9 @@ jobs:
             fi
           done
 
-      - name: Install xvfb for headless desktop UI tests
+      - name: Install Linux desktop build and xvfb dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb
+          bash ./scripts/linux/install-desktop-build-dependencies.sh
 
       - name: Run desktop unit tests
         env:
@@ -88,7 +87,7 @@ jobs:
           JAVA_TOOL_OPTIONS: -Duser.language=en -Duser.country=US
         run: |
           chmod +x gradlew
-          xvfb-run -a ./gradlew :composeApp:desktopTest -x buildLinuxPlayerBridge --no-daemon --stacktrace
+          xvfb-run -a ./gradlew :composeApp:desktopTest --no-daemon --stacktrace
 
   windows:
     name: Windows x64 - MSI
