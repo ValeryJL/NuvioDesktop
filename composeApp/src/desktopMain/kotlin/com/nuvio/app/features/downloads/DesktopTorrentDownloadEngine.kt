@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.features.p2p.DEFAULT_P2P_TRACKERS
 import com.nuvio.app.features.p2p.DesktopEngineLibrary
+import com.nuvio.app.features.p2p.P2pCacheSize
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.p2p.P2pTorrentProfile
 import com.nuvio.app.features.p2p.buildNuvioEngineConfig
@@ -222,7 +223,8 @@ internal object DesktopTorrentDownloadEngine {
                 cacheDirectory = cacheDirectory,
                 uploadEnabled = desiredConfig.uploadEnabled,
                 torrentProfile = desiredConfig.torrentProfile,
-                diskCacheCapacityBytes = 0L,
+                cacheSize = P2pCacheSize.NONE,
+                memoryStorageCapacityBytes = 0L,
             ),
         )
         engine = created
