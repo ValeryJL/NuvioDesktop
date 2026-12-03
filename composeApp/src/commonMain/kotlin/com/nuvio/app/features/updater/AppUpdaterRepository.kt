@@ -1,6 +1,7 @@
 package com.nuvio.app.features.updater
 
 import com.nuvio.app.features.addons.httpRequestRaw
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerialName
@@ -58,6 +59,8 @@ internal fun selectBestUpdateAsset(
 }
 
 internal object AppUpdaterRepository {
+    private const val MAX_WEB_CANDIDATES_TO_INSPECT = 5
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -65,6 +68,173 @@ internal object AppUpdaterRepository {
 
     suspend fun getLatestChannelUpdate(channel: UpdateChannel): Result<AppUpdate> = runCatching {
         val source = AppUpdaterPlatform.releaseSource
+        val supportedAbis = AppUpdaterPlatform.getSupportedAbis()
+        val selector = AppUpdaterPlatform.assetSelector
+        val webUpdate = try {
+            fetchLatestFromGitHubWeb(
+                source = source,
+                channel = channel,
+                selector = selector,
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: NoChannelReleaseException) {
+            throw error
+        } catch (_: Throwable) {
+            null
+        }
+        webUpdate ?: fetchLatestFromGitHubApi(
+            source = source,
+            channel = channel,
+            supportedAbis = supportedAbis,
+            selector = selector,
+        )
+    }
+
+    private suspend fun fetchLatestFromGitHubWeb(
+        source: AppUpdateReleaseSource,
+        channel: UpdateChannel,
+        selector: AppUpdateAssetSelector,
+    ): AppUpdate {
+        return when (channel) {
+            UpdateChannel.STABLE -> fetchStableFromGitHubWeb(source = source, selector = selector)
+            UpdateChannel.BETA, UpdateChannel.ALL_RELEASES -> fetchFeedFromGitHubWeb(
+                source = source,
+                channel = channel,
+                selector = selector,
+            )
+        }
+    }
+
+    private suspend fun fetchStableFromGitHubWeb(
+        source: AppUpdateReleaseSource,
+        selector: AppUpdateAssetSelector,
+    ): AppUpdate {
+        val redirectResponse = httpRequestRaw(
+            method = "GET",
+            url = "https://github.com/${source.owner}/${source.repo}/releases/latest",
+            headers = mapOf("User-Agent" to source.userAgent),
+            body = "",
+            followRedirects = false,
+        )
+        currentCoroutineContext().ensureActive()
+        if (redirectResponse.status == 404) throw NoChannelReleaseException()
+        if (redirectResponse.status !in 300..399) {
+            error("GitHub web latest redirect HTTP ${redirectResponse.status}")
+        }
+        val location = redirectResponse.headers.entries
+            .firstOrNull { (name, _) -> name.equals("location", ignoreCase = true) }
+            ?.value
+        val tag = extractTagFromLatestRedirectLocation(location) ?: throw NoChannelReleaseException()
+        val encodedTag = percentEncodePathSegment(tag)
+
+        val assetsResponse = httpRequestRaw(
+            method = "GET",
+            url = "https://github.com/${source.owner}/${source.repo}/releases/expanded_assets/$encodedTag",
+            headers = mapOf("User-Agent" to source.userAgent),
+            body = "",
+        )
+        currentCoroutineContext().ensureActive()
+        if (assetsResponse.status == 404) throw NoChannelReleaseException()
+        if (assetsResponse.status !in 200..299) {
+            error("GitHub web expanded assets HTTP ${assetsResponse.status}")
+        }
+        val assets = parseGitHubExpandedAssetsHtml(assetsResponse.body)
+        val asset = selectBestAssetCandidate(assets = assets, selector = selector)
+            ?: throw NoChannelReleaseException()
+
+        val atomEntry = runCatching { fetchGitHubAtomReleases(source) }
+            .getOrNull()
+            ?.firstOrNull { entry -> entry.tagName.equals(tag, ignoreCase = true) }
+        val candidateDto = GitHubReleaseDto(
+            tagName = tag,
+            name = atomEntry?.name ?: tag,
+            body = atomEntry?.body.orEmpty(),
+            draft = false,
+            prerelease = false,
+            htmlUrl = atomEntry?.htmlUrl ?: "https://github.com/${source.owner}/${source.repo}/releases/tag/$encodedTag",
+            assets = assets,
+        )
+        val eligible = ReleaseSelector.eligibleReleases(listOf(candidateDto), UpdateChannel.STABLE)
+            .firstOrNull()
+            ?: throw NoChannelReleaseException()
+
+        return buildAppUpdate(release = eligible, channel = UpdateChannel.STABLE, asset = asset)
+            ?: throw NoChannelReleaseException()
+    }
+
+    private suspend fun fetchFeedFromGitHubWeb(
+        source: AppUpdateReleaseSource,
+        channel: UpdateChannel,
+        selector: AppUpdateAssetSelector,
+    ): AppUpdate {
+        val atomReleases = fetchGitHubAtomReleases(source)
+        val eligibleReleases = ReleaseSelector.eligibleReleases(atomReleases, channel)
+        val releasesToCheck = if (channel == UpdateChannel.ALL_RELEASES) {
+            eligibleReleases.take(1)
+        } else {
+            eligibleReleases.take(MAX_WEB_CANDIDATES_TO_INSPECT)
+        }
+        if (releasesToCheck.isEmpty()) throw NoChannelReleaseException()
+
+        var assetFetchFailureStatus: Int? = null
+        for (release in releasesToCheck) {
+            val tag = release.tagName?.takeIf(String::isNotBlank) ?: continue
+            val encodedTag = percentEncodePathSegment(tag)
+            val assetsResponse = httpRequestRaw(
+                method = "GET",
+                url = "https://github.com/${source.owner}/${source.repo}/releases/expanded_assets/$encodedTag",
+                headers = mapOf("User-Agent" to source.userAgent),
+                body = "",
+            )
+            currentCoroutineContext().ensureActive()
+            if (assetsResponse.status !in 200..299) {
+                assetFetchFailureStatus = assetsResponse.status
+                continue
+            }
+            val assets = parseGitHubExpandedAssetsHtml(assetsResponse.body)
+            val asset = selectBestAssetCandidate(assets = assets, selector = selector) ?: continue
+            val enrichedRelease = release.copy(
+                htmlUrl = release.htmlUrl ?: "https://github.com/${source.owner}/${source.repo}/releases/tag/$encodedTag",
+                assets = assets,
+            )
+            return buildAppUpdate(release = enrichedRelease, channel = channel, asset = asset)
+                ?: continue
+        }
+
+        if (assetFetchFailureStatus != null) {
+            error("GitHub web expanded assets HTTP $assetFetchFailureStatus")
+        }
+        throw NoChannelReleaseException()
+    }
+
+    private suspend fun fetchGitHubAtomReleases(source: AppUpdateReleaseSource): List<GitHubReleaseDto> {
+        val atomResponse = httpRequestRaw(
+            method = "GET",
+            url = "https://github.com/${source.owner}/${source.repo}/releases.atom",
+            headers = mapOf(
+                "Accept" to "application/atom+xml, application/xml, text/xml",
+                "User-Agent" to source.userAgent,
+            ),
+            body = "",
+        )
+        currentCoroutineContext().ensureActive()
+        if (atomResponse.status == 404) throw NoChannelReleaseException()
+        if (atomResponse.status !in 200..299) {
+            error("GitHub web releases feed HTTP ${atomResponse.status}")
+        }
+        if ("<feed" !in atomResponse.body.lowercase()) {
+            error("Unexpected GitHub releases feed response")
+        }
+        return parseGitHubReleasesAtom(atomResponse.body)
+    }
+
+    private suspend fun fetchLatestFromGitHubApi(
+        source: AppUpdateReleaseSource,
+        channel: UpdateChannel,
+        supportedAbis: List<String>,
+        selector: AppUpdateAssetSelector,
+    ): AppUpdate {
         val response = httpRequestRaw(
             method = "GET",
             url = "https://api.github.com/repos/${source.owner}/${source.repo}/${releasePath(channel)}",
@@ -79,13 +249,52 @@ internal object AppUpdaterRepository {
         if (response.status !in 200..299) {
             error(getString(Res.string.updates_github_api_error, response.status))
         }
-        selectUpdate(
+        return selectUpdate(
             responseBody = response.body,
             channel = channel,
-            supportedAbis = AppUpdaterPlatform.getSupportedAbis(),
-            selector = AppUpdaterPlatform.assetSelector,
+            supportedAbis = supportedAbis,
+            selector = selector,
         )
             ?: throw NoChannelReleaseException()
+    }
+
+    private fun selectBestAssetCandidate(
+        assets: List<GitHubAssetDto>,
+        selector: AppUpdateAssetSelector,
+    ): AppUpdateAssetCandidate? = selectBestUpdateAsset(
+        assets = assets.map { candidate ->
+            AppUpdateAssetCandidate(
+                name = candidate.name,
+                downloadUrl = candidate.browserDownloadUrl,
+                size = candidate.size,
+                contentType = candidate.contentType,
+            )
+        },
+        selector = selector,
+    )
+
+    private fun buildAppUpdate(
+        release: GitHubReleaseDto,
+        channel: UpdateChannel,
+        asset: AppUpdateAssetCandidate,
+    ): AppUpdate? {
+        val tag = if (channel == UpdateChannel.ALL_RELEASES) {
+            release.tagName?.takeIf(String::isNotBlank)
+                ?: release.name?.takeIf(String::isNotBlank)
+                ?: return null
+        } else {
+            release.tagName?.takeIf { VersionUtils.parse(it) != null }
+                ?: release.name.orEmpty()
+        }
+        return AppUpdate(
+            tag = tag,
+            title = release.name?.takeIf { it.isNotBlank() } ?: tag,
+            notes = release.body.orEmpty(),
+            releaseUrl = release.htmlUrl,
+            assetName = asset.name,
+            assetUrl = asset.downloadUrl,
+            assetSizeBytes = asset.size,
+        )
     }
 
     internal fun releasePath(channel: UpdateChannel): String = when (channel) {
