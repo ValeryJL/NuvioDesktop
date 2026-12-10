@@ -2680,4 +2680,6 @@
         <item quantity="one">%1$d registro</item>
         <item quantity="other">%1$d registros</item>
     </plurals>
+    <string name="player_android_libmpv_output_gpu_next_desc">Renderer libmpv moderno con procesamiento de mayor calidad.</string>
+    <string name="player_android_libmpv_output_gpu_desc">Renderer de compatibilidad para dispositivos con problemas con GPU next.</string>
 </resources>

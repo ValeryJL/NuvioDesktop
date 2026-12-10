@@ -66,6 +66,7 @@ import com.nuvio.app.core.deeplink.AppDeepLinkRepository
 import com.nuvio.app.core.format.formatReleaseDateForDisplay
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
+import com.nuvio.app.core.poster.playbackBackground
 import com.nuvio.app.core.sync.AppForegroundMonitor
 import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.core.sync.ProfileSettingsSync
@@ -385,6 +386,7 @@ internal fun MainAppContent(
     val debridSettingsTitle = stringResource(Res.string.compose_settings_page_debrid)
     val downloadsTitle = stringResource(Res.string.compose_settings_root_downloads_title)
     val watchHistoryTitle = stringResource(Res.string.watch_history_title)
+    val calendarTitle = stringResource(Res.string.calendar_title)
     val addonsSettingsTitle = stringResource(Res.string.compose_settings_page_addons)
     val pluginsSettingsTitle = stringResource(Res.string.compose_settings_page_plugins)
     val accountSettingsTitle = stringResource(Res.string.compose_settings_page_account)
@@ -1307,7 +1309,7 @@ internal fun MainAppContent(
                     title = item.title,
                     logo = item.logo,
                     poster = item.poster,
-                    background = item.background,
+                    background = item.playbackBackground(),
                     seasonNumber = item.seasonNumber,
                     episodeNumber = item.episodeNumber,
                     episodeTitle = item.episodeTitle,
@@ -1618,6 +1620,7 @@ internal fun MainAppContent(
                                 },
                                 onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) },
                                 onWatchHistoryClick = { navController.navigate(WatchHistoryRoute(watchHistoryTitle)) },
+                                onCalendarClick = { navController.navigate(CalendarRoute(calendarTitle)) },
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
                                 onSwitchProfile = onSwitchProfile,
@@ -1857,6 +1860,9 @@ internal fun MainAppContent(
                             )
                         },
                     )
+                }
+                entry<CalendarRoute> { route ->
+                    CalendarDestination(route = route, navController = navController)
                 }
                 entry<DownloadShowRoute> { route ->
                     DownloadShowDestination(
