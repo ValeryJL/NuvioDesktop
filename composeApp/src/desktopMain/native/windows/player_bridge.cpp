@@ -58,6 +58,17 @@ typedef enum mpv_end_file_reason {
     MPV_END_FILE_REASON_ERROR = 4,
 } mpv_end_file_reason;
 
+typedef enum mpv_log_level {
+    MPV_LOG_LEVEL_NONE = 0,
+    MPV_LOG_LEVEL_FATAL = 10,
+    MPV_LOG_LEVEL_ERROR = 20,
+    MPV_LOG_LEVEL_WARN = 30,
+    MPV_LOG_LEVEL_INFO = 40,
+    MPV_LOG_LEVEL_V = 50,
+    MPV_LOG_LEVEL_DEBUG = 60,
+    MPV_LOG_LEVEL_TRACE = 70,
+} mpv_log_level;
+
 typedef struct mpv_event_end_file {
     mpv_end_file_reason reason;
     int error;
