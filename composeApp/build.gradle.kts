@@ -409,6 +409,19 @@ fun jpackageCompatibleVersion(version: String): String {
     while (numbers.size < 3) {
         numbers += 0
     }
+    val prereleaseBuild = version.substringAfter('-', "")
+        .substringBefore('+')
+        .split('.')
+        .lastOrNull()
+        ?.toIntOrNull()
+        ?.takeIf { it > 0 }
+    if (prereleaseBuild != null) {
+        val combinedPatch = numbers[2] * 100 + prereleaseBuild
+        require(combinedPatch <= 65535) {
+            "Desktop jpackage patch component exceeds 65535 for version: $version"
+        }
+        numbers[2] = combinedPatch
+    }
     numbers[0] = numbers[0].coerceAtLeast(1)
     return numbers.joinToString(".")
 }

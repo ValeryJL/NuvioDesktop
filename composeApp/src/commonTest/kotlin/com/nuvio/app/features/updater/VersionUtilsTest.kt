@@ -46,4 +46,14 @@ class VersionUtilsTest {
     fun `current beta naming is recognized as prerelease`() {
         assertTrue(VersionUtils.isPrerelease("0.8.12-beta"))
     }
+
+    @Test
+    fun `incremental fork prerelease builds are newer than base alpha and previous build`() {
+        assertTrue(VersionUtils.isRemoteNewerLegacy("v0.1.42-alpha.14", "0.1.42-alpha"))
+        assertTrue(VersionUtils.isRemoteNewerLegacy("v0.1.42-alpha.15", "0.1.42-alpha.14"))
+        assertFalse(VersionUtils.isRemoteNewerLegacy("v0.1.42-alpha.14", "0.1.42-alpha.14"))
+        assertTrue(VersionUtils.isRemoteNewerLegacy("v0.1.43-alpha.16", "0.1.42-alpha.15"))
+        assertTrue(VersionUtils.isRemoteNewer("v0.1.42-alpha.14", "0.1.42-alpha"))
+        assertTrue(VersionUtils.isRemoteNewer("v0.1.42-alpha.15", "0.1.42-alpha.14"))
+    }
 }

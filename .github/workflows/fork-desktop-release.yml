@@ -40,12 +40,19 @@ jobs:
 
       - name: Read desktop version metadata
         id: meta
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          version="$(grep -E '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | head -n1 | cut -d'=' -f2- | tr -d '\r')"
-          if [[ -z "${version}" ]]; then
+          base_version="$(grep -E '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | head -n1 | cut -d'=' -f2- | tr -d '\r')"
+          if [[ -z "${base_version}" ]]; then
             echo "VERSION_NAME is missing in composeApp/Configuration/DesktopVersion.properties" >&2
             exit 1
+          fi
+          if [[ "${base_version}" == *-* ]]; then
+            version="${base_version}.${RUN_NUMBER}"
+          else
+            version="${base_version}-fork.${RUN_NUMBER}"
           fi
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
@@ -154,9 +161,12 @@ jobs:
 
       - name: Build Windows MSI
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.tests.outputs.version }}
         run: |
           & .\gradlew.bat `
             :composeApp:packageReleaseMsi `
+            "-Pnuvio.desktop.versionName=$env:RELEASE_VERSION" `
             "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
             "-Pcompose.desktop.packaging.checkJdkVendor=false" `
             --no-configuration-cache `
@@ -232,6 +242,7 @@ jobs:
           chmod +x gradlew
           ./gradlew \
             :composeApp:packageReleaseDeb \
+            -Pnuvio.desktop.versionName="${RELEASE_VERSION}" \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
             --no-daemon \
@@ -268,6 +279,7 @@ jobs:
 
           ./gradlew \
             :composeApp:packageReleaseAppImage \
+            -Pnuvio.desktop.versionName="${RELEASE_VERSION}" \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
             --no-daemon \
@@ -321,12 +333,14 @@ jobs:
 
       - name: Build unsigned macOS DMG
         env:
+          RELEASE_VERSION: ${{ needs.tests.outputs.version }}
           NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE: ''
           NUVIO_MACOS_SIGNING_IDENTITY: ''
         run: |
           chmod +x gradlew
           ./gradlew \
             :composeApp:packageReleaseDmg \
+            -Pnuvio.desktop.versionName="${RELEASE_VERSION}" \
             "-Pnuvio.macos.arch=arm64" \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
@@ -380,6 +394,9 @@ jobs:
           cat SHA256SUMS.txt
 
           tag="v${VERSION_NAME}"
+          sha_short="$(printf '%s' "${GITHUB_SHA}" | cut -c1-8)"
+          title="Nubio Desktop ${VERSION_NAME} (${sha_short})"
+          notes="Automated fork build #${RUN_NUMBER} (${sha_short}) for Windows (.msi) and Linux (.deb / .AppImage)."
           if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${tag}" * \
               --repo "${GITHUB_REPOSITORY}" \
@@ -387,14 +404,14 @@ jobs:
             gh release edit "${tag}" \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "Nubio Desktop ${VERSION_NAME}" \
-              --notes "Automated fork build #${RUN_NUMBER} for Windows (.msi) and Linux (.deb / .AppImage)." \
+              --title "${title}" \
+              --notes "${notes}" \
               --prerelease
           else
             gh release create "${tag}" * \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "Nubio Desktop ${VERSION_NAME}" \
-              --notes "Automated fork build #${RUN_NUMBER} for Windows (.msi) and Linux (.deb / .AppImage)." \
+              --title "${title}" \
+              --notes "${notes}" \
               --prerelease
           fi
