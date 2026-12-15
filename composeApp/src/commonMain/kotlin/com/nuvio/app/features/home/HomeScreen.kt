@@ -651,6 +651,12 @@ fun HomeScreen(
         mutableStateOf(0)
     }
 
+    ScreenActivityEffect(activeProfileId, effectiveWatchProgressSource, cwCacheGeneration) { active ->
+        if (active && nextUpResolutionRetryAttempt >= MAX_NEXT_UP_RESOLUTION_RETRIES) {
+            nextUpResolutionRetryAttempt = 0
+        }
+    }
+
     ScreenActivityEffect(activeProfileId, collections) { active ->
         if (!active) return@ScreenActivityEffect
         HomeCatalogSettingsRepository.syncCollections(collections)
@@ -909,7 +915,7 @@ fun HomeScreen(
             if (
                 transientContentIds.isNotEmpty() &&
                 nextUpResolutionRetryAttempt < MAX_NEXT_UP_RESOLUTION_RETRIES &&
-                networkStatusUiState.condition == NetworkCondition.Online
+                networkStatusUiState.condition != NetworkCondition.NoInternet
             ) {
                 val retryDelayMs = NEXT_UP_RESOLUTION_RETRY_BASE_DELAY_MS *
                     (1L shl nextUpResolutionRetryAttempt)
