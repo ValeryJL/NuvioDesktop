@@ -1655,12 +1655,15 @@ object WatchProgressRepository {
         return authState is AuthState.Authenticated && !authState.isAnonymous
     }
 
+    private fun canPushToSyncAdapter(): Boolean =
+        syncAdapter !== SupabaseProgressSyncAdapter || hasAuthenticatedNuvioSyncAccount()
+
     private fun pushScrobbleToServer(entry: WatchProgressEntry, profileId: Int) {
         if (ServerItemRef.isServerId(entry.parentMetaId)) return
         val progressKey = entry.resolvedProgressKey()
         val operationGeneration = profileGeneration.takeIf { profileId == currentProfileId }
         accountScopeSnapshot().launch {
-            if (!hasAuthenticatedNuvioSyncAccount()) {
+            if (!canPushToSyncAdapter()) {
                 remoteWriteDeduplicator.forget(profileId = profileId, progressKey = progressKey)
                 return@launch
             }
@@ -1694,7 +1697,7 @@ object WatchProgressRepository {
         if (filteredEntries.isEmpty()) return
         val profileId = currentProfileId
         accountScopeSnapshot().launch {
-            if (!hasAuthenticatedNuvioSyncAccount()) return@launch
+            if (!canPushToSyncAdapter()) return@launch
             try {
                 deleteFromAdapterWithAuthRetry(
                     profileId = profileId,
@@ -2003,7 +2006,7 @@ object WatchProgressRepository {
         )
     }
 
-    private fun accountScopeSnapshot(): CoroutineScope = synchronized(accountScopeLock) {
+    internal fun accountScopeSnapshot(): CoroutineScope = synchronized(accountScopeLock) {
         accountScope
     }
 

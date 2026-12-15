@@ -6,13 +6,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import java.awt.Desktop
 import java.io.File
 import java.io.FileOutputStream
@@ -22,7 +21,10 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.createDirectories
+
+private const val TORRENT_LOOPBACK_STALL_TIMEOUT_SECONDS = 120L
 
 private val desktopDownloadHttpClient: HttpClient = HttpClient.newBuilder()
     .connectTimeout(Duration.ofSeconds(60))
@@ -30,18 +32,34 @@ private val desktopDownloadHttpClient: HttpClient = HttpClient.newBuilder()
     .build()
 
 internal actual object DownloadsPlatformDownloader {
+    private val legacyCleanupStarted = AtomicBoolean(false)
+
     actual val supportsTorrentDownloads: Boolean
         get() = AppFeaturePolicy.p2pEnabled
 
     private val downloadsDir: File
         get() = File(DesktopStorage.rootDir.resolve("downloads").also { it.createDirectories() }.toUri())
 
-    actual fun restoreItem(item: DownloadItem): DownloadItem =
-        if (item.status == DownloadStatus.Downloading) {
+    actual fun restoreItem(item: DownloadItem): DownloadItem {
+        scheduleLegacyEngineCleanupIfIdle()
+        return if (item.status == DownloadStatus.Downloading) {
             item.copy(status = DownloadStatus.Paused, errorMessage = null)
         } else {
             item
         }
+    }
+
+    private fun scheduleLegacyEngineCleanupIfIdle() {
+        if (!legacyCleanupStarted.compareAndSet(false, true)) return
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            val hasLegacyActive = DownloadsRepository.uiState.value.activeItems.any { item ->
+                item.isTorrentDownload && item.status != DownloadStatus.Paused
+            }
+            if (hasLegacyActive) return@launch
+            runCatching { DesktopStorage.cacheDir.resolve("nuvio-downloads-engine").toFile().deleteRecursively() }
+            runCatching { DesktopStorage.rootDir.resolve("nuvio-downloads-engine").toFile().deleteRecursively() }
+        }
+    }
 
     actual fun reconcileActiveItem(item: DownloadItem): DownloadItem = item
 
@@ -73,22 +91,8 @@ internal actual object DownloadsPlatformDownloader {
             while (true) {
                 val bytesBeforeAttempt = tempFile.partialLength()
                 try {
-                    val totalBytes = if (request.item.isTorrentDownload) {
-                        transferTorrentToTempFile(
-                            item = request.item,
-                            destinationFile = destination,
-                            tempFile = tempFile,
-                        ) { loopbackUrl, loopbackHeaders, knownSize ->
-                            transferToTempFile(
-                                sourceUrl = loopbackUrl,
-                                sourceHeaders = loopbackHeaders,
-                                tempFile = tempFile,
-                                timeoutSeconds = TORRENT_LOOPBACK_STALL_TIMEOUT_SECONDS,
-                                knownTotalBytesHint = knownSize,
-                                onProgress = onProgress,
-                            )
-                        }
-                    } else {
+                    val source = request.item.resolvedTorrentSource
+                    val totalBytes = if (source == null) {
                         transferToTempFile(
                             sourceUrl = request.sourceUrl,
                             sourceHeaders = request.sourceHeaders,
@@ -97,6 +101,17 @@ internal actual object DownloadsPlatformDownloader {
                             knownTotalBytesHint = null,
                             onProgress = onProgress,
                         )
+                    } else {
+                        transferFromTorrentStream(request.item, source, tempFile::partialLength) { streamUrl ->
+                            transferToTempFile(
+                                sourceUrl = streamUrl,
+                                sourceHeaders = emptyMap(),
+                                tempFile = tempFile,
+                                timeoutSeconds = TORRENT_LOOPBACK_STALL_TIMEOUT_SECONDS,
+                                knownTotalBytesHint = request.item.totalBytes,
+                                onProgress = onProgress,
+                            )
+                        }
                     }
 
                     if (destination.exists()) {
@@ -107,32 +122,10 @@ internal actual object DownloadsPlatformDownloader {
                         tempFile.delete()
                     }
 
-                    if (request.item.isTorrentDownload) {
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            DesktopTorrentDownloadEngine.cleanupTorrentArtifactsIfUnused(
-                                infoHash = request.item.torrentInfoHash,
-                                allItems = DownloadsRepository.uiState.value.items,
-                            )
-                        }
-                    }
-
                     val finalSize = destination.length()
                     onSuccess(destination.toURI().toString(), totalBytes ?: finalSize)
                     return@launch
                 } catch (error: CancellationException) {
-                    val cancelReason = handle.cancelReason
-                    if (
-                        request.item.isTorrentDownload &&
-                        (cancelReason == null || cancelReason == DownloadPauseReasons.TRANSFER_CANCELLED)
-                    ) {
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            DesktopTorrentDownloadEngine.cleanupTorrentArtifactsIfUnused(
-                                infoHash = request.item.torrentInfoHash,
-                                allItems = DownloadsRepository.uiState.value.items,
-                            )
-                        }
-                    }
-                    onPaused(cancelReason)
                     throw error
                 } catch (error: IOException) {
                     if (tempFile.partialLength() > bytesBeforeAttempt) {
@@ -148,6 +141,10 @@ internal actual object DownloadsPlatformDownloader {
                     onFailure(error.message ?: "Download failed")
                     return@launch
                 }
+            }
+        }.invokeOnCompletion { error ->
+            if (error is CancellationException) {
+                onPaused(handle.cancelReason)
             }
         }
 
@@ -261,7 +258,7 @@ internal actual object DownloadsPlatformDownloader {
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    val read = input.read(buffer)
+                    val read = runInterruptible { input.read(buffer) }
                     if (read <= 0) break
                     if (freshRangeEndExclusive != null && read > freshRangeEndExclusive - downloadedBytes) {
                         throw IOException("Download server returned more bytes than its Content-Range")
@@ -286,7 +283,7 @@ internal actual object DownloadsPlatformDownloader {
         return totalBytes
     }
 
-    private fun sendDownloadRequest(
+    private suspend fun sendDownloadRequest(
         sourceUrl: String,
         sourceHeaders: Map<String, String>,
         rangeStart: Long?,
@@ -304,7 +301,7 @@ internal actual object DownloadsPlatformDownloader {
         if (rangeStart != null && rangeStart > 0L) {
             builder.header("Range", "bytes=$rangeStart-")
         }
-        return desktopDownloadHttpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+        return runInterruptible { desktopDownloadHttpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream()) }
     }
 }
 

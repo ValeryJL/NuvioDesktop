@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -84,6 +83,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.nuvio.app.controller.rememberIsControllerNavigationActive
 import com.nuvio.app.isDesktop
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.home_view_all
@@ -152,11 +152,10 @@ fun <T> NuvioShelfSection(
                         viewAllPillSize = viewAllPillSize,
                     )
                 }
-                LazyRow(
+                ShelfRow(
                     state = state,
                     modifier = rowModifier
-                        .nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current)
-                        .nuvioDesktopDragScroll(state),
+                        .nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current),
                     contentPadding = rowContentPadding.withVerticalBar(),
                     horizontalArrangement = Arrangement.spacedBy(itemSpacing),
                 ) {
@@ -624,6 +623,7 @@ fun NuvioPosterCard(
     bottomLeftLogoUrl: String? = null,
     bottomLeftText: String? = null,
     isWatched: Boolean = false,
+    isInLibrary: Boolean = false,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     hoverInteractionSource: MutableInteractionSource? = null,
@@ -756,7 +756,7 @@ fun NuvioPosterCard(
                 }
             }
 
-            NuvioPosterWatchedOverlay(isWatched = isWatched)
+            NuvioPosterWatchedOverlay(isWatched = isWatched, isInLibrary = isInLibrary)
         }
         if (shouldShowTitleBelow) {
             Text(
@@ -807,7 +807,7 @@ private fun NuvioShelfSectionHeader(
                     .weight(1f)
                     .then(if (onTitleClick != null) {
                         Modifier.nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Radius.md))
-                            .clickable(onClick = onTitleClick)
+                            .clickable(interactionSource = null, indication = null, onClick = onTitleClick)
                     } else Modifier),
                 style = MaterialTheme.typography.titleLarge,
                 color = tokens.colors.textPrimary,
@@ -998,7 +998,8 @@ internal fun Modifier.desktopPosterHoverScale(
 ): Modifier {
     if (!enabled || !isDesktop) return this
 
-    val hovered by interactionSource.collectIsHoveredAsState()
+    val pointerOver by interactionSource.collectIsHoveredAsState()
+    val hovered = pointerOver && !rememberIsControllerNavigationActive()
     // Avoid creating 40+ idle GraphicsLayers and spring animations for cards that have never been
     // hovered while scrolling through catalog shelves.
     var everHovered by remember(interactionSource) { mutableStateOf(false) }
@@ -1018,7 +1019,7 @@ internal fun Modifier.desktopPosterHoverScale(
             ),
         )
     }
-    val elevated by remember(interactionSource) {
+    val elevated by remember(interactionSource, hovered) {
         derivedStateOf { hovered || scaleAnim.value > 1.001f }
     }
 

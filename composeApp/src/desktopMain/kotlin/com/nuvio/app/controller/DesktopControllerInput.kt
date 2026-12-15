@@ -214,6 +214,13 @@ internal object DesktopControllerInput {
     internal class ForegroundGate {
         private var inForeground = true
 
+        fun pauseIfDisabled(pads: Collection<PadState>, analog: AnalogScrollState): Boolean {
+            if (controllerInputEnabled) return false
+            onBackground(pads, analog)
+            if (ControllerManager.isControllerActive.value) ControllerManager.forceDeactivateController()
+            return true
+        }
+
         /** Returns whether this poll's input should reach the app. */
         fun allow(
             foreground: Boolean,
@@ -388,12 +395,17 @@ internal object DesktopControllerInput {
         val xinput = loadXInput() ?: return
         val state = XInputState()
         val input = PadState()
+        val pads = listOf(input)
         val analog = AnalogScrollState()
         val gate = ForegroundGate()
         var connectedIndex = -1
         var rescanAt = 0L
 
         while (running && !Thread.currentThread().isInterrupted) {
+            if (gate.pauseIfDisabled(pads, analog)) {
+                Thread.sleep(FOREGROUND_CHECK_INTERVAL_MS)
+                continue
+            }
             val now = System.currentTimeMillis()
 
             if (connectedIndex == -1) {
@@ -407,6 +419,7 @@ internal object DesktopControllerInput {
                 } ?: -1
                 if (connectedIndex == -1) continue
                 input.reset()
+                ControllerManager.updateConnectedCount(1)
                 log.i { "controller connected (xinput $connectedIndex)" }
             }
 
@@ -415,7 +428,9 @@ internal object DesktopControllerInput {
             if (rc != 0) {
                 if (rc == ERROR_DEVICE_NOT_CONNECTED) {
                     log.i { "controller disconnected" }
-                    input.reset()
+                    input.releaseAll()
+                    analog.stop()
+                    ControllerManager.updateConnectedCount(0)
                     connectedIndex = -1
                 }
                 sleepQuietly()
@@ -767,6 +782,10 @@ internal object DesktopControllerInput {
 
         try {
             while (running && !Thread.currentThread().isInterrupted) {
+                if (gate.pauseIfDisabled(padStates.values, analog)) {
+                    Thread.sleep(FOREGROUND_CHECK_INTERVAL_MS)
+                    continue
+                }
                 val now = System.currentTimeMillis()
 
                 // Pump the SDL queue so hotplug (a second pad connecting after launch) is detected
@@ -783,6 +802,8 @@ internal object DesktopControllerInput {
                         padStates.remove(instanceId)?.releaseAll()
                         log.i { "controller disconnected (instance $instanceId)" }
                     }
+                    if (controllers.isEmpty()) analog.stop()
+                    ControllerManager.updateConnectedCount(controllers.size)
                 }
 
                 if (now - lastScan >= RESCAN_INTERVAL_MS) {
@@ -799,6 +820,7 @@ internal object DesktopControllerInput {
                         if (controllers.containsKey(key)) continue
                         val opened = runCatching { sdl.SDL_GameControllerOpen(index) }.getOrNull() ?: continue
                         controllers[key] = opened
+                        ControllerManager.updateConnectedCount(controllers.size)
                         padStates[key] = PadState()
                         val name = runCatching { sdl.SDL_GameControllerName(opened) }.getOrNull()
                         log.i { "controller connected (instance $key): ${name ?: "unknown"}" }
