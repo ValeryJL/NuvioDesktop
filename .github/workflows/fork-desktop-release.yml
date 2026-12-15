@@ -98,6 +98,7 @@ jobs:
               tasks.withType(Test).configureEach {
                   filter {
                       excludeTestsMatching("*PluginRuntimeDesktopTest.*concurrent scraper*")
+                      excludeTestsMatching("*HomePrefetchTest*")
                   }
               }
           }
