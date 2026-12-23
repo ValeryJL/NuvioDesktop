@@ -164,6 +164,7 @@ jobs:
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ needs.tests.outputs.version }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           & .\gradlew.bat `
             :composeApp:packageReleaseMsi `
@@ -238,6 +239,7 @@ jobs:
       - name: Build and verify Linux DEB
         env:
           RELEASE_VERSION: ${{ needs.tests.outputs.version }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           set -euo pipefail
           chmod +x gradlew
@@ -264,6 +266,7 @@ jobs:
       - name: Build Linux AppImage
         env:
           RELEASE_VERSION: ${{ needs.tests.outputs.version }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           set -euo pipefail
           appimagetool_path="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
@@ -337,6 +340,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.tests.outputs.version }}
           NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE: ''
           NUVIO_MACOS_SIGNING_IDENTITY: ''
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           chmod +x gradlew
           ./gradlew \
