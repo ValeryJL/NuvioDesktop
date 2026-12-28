@@ -83,6 +83,14 @@ internal actual object DownloadsPlatformDownloader {
         scope.launch {
             val destination = File(downloadsDir, request.destinationFileName)
             val tempFile = File(downloadsDir, "${request.destinationFileName}.part")
+            val destinationUri = destination.toURI().toString()
+
+            try {
+                DownloadSubtitles.prepare(request.item, destinationUri)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+            }
 
             // Dropped connections are retried in place (resuming from the .part file) with backoff.
             // The retry budget resets whenever an attempt makes progress, so long downloads survive
@@ -122,8 +130,15 @@ internal actual object DownloadsPlatformDownloader {
                         tempFile.delete()
                     }
 
+                    try {
+                        DownloadSubtitles.prepare(request.item, destinationUri, allowLocalHashPass = true)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                    }
+
                     val finalSize = destination.length()
-                    onSuccess(destination.toURI().toString(), totalBytes ?: finalSize)
+                    onSuccess(destinationUri, totalBytes ?: finalSize)
                     return@launch
                 } catch (error: CancellationException) {
                     throw error
@@ -154,11 +169,13 @@ internal actual object DownloadsPlatformDownloader {
     actual fun removeFile(localFileUri: String?): Boolean {
         if (localFileUri.isNullOrBlank()) return false
         val file = localFileUri.toLocalFileOrNull() ?: return false
+        runCatching { DownloadSubtitleStorage(file.toURI().toString()).remove() }
         return runCatching { file.delete() }.getOrDefault(false)
     }
 
     actual fun removePartialFile(destinationFileName: String): Boolean {
         val tempFile = File(downloadsDir, "$destinationFileName.part")
+        runCatching { DownloadSubtitleStorage(File(downloadsDir, destinationFileName).toURI().toString()).remove() }
         if (!tempFile.exists()) return true
         return runCatching { tempFile.delete() }.getOrDefault(false)
     }

@@ -3,6 +3,7 @@ package com.nuvio.app.features.player
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.nuvio.app.isDesktop
 import com.nuvio.app.features.autosync.AutoSyncPlayerController
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.autosync.AutoSyncSubtitleCandidate
@@ -88,8 +89,9 @@ internal fun PlayerScreenRuntime.BindAutoSyncRuntimeEffects() {
         SubtitleRepository.addonSubtitles.collect { repositorySubtitles ->
             controller.setAutoSyncSubtitleCandidates(
                 mergeStreamAndAddonSubtitles(
-                    repositorySubtitles,
-                    externalSubtitles,
+                    addonSubtitles = repositorySubtitles,
+                    streamSubtitles = externalSubtitles,
+                    includeLocalSubtitles = isDesktop,
                 ).toAutoSyncCandidates(headersByUrl),
             )
         }

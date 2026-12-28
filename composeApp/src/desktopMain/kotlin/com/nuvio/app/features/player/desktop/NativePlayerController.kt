@@ -42,6 +42,8 @@ import kotlinx.serialization.json.Json
 import java.awt.Component
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
+import java.io.File
+import java.net.URI
 import java.util.concurrent.CountDownLatch
 import javax.swing.SwingUtilities
 import kotlin.concurrent.Volatile
@@ -1254,10 +1256,15 @@ internal class NativePlayerController(
     }
 
     override fun setSubtitleUri(url: String) {
-        log.d { "setSubtitleUri ${url.toPlaybackLogKey()} handle=$handle" }
+        val resolvedUrl = if (url.startsWith("file:", ignoreCase = true)) {
+            runCatching { File(URI(url)).absolutePath }.getOrDefault(url)
+        } else {
+            url
+        }
+        log.d { "setSubtitleUri ${resolvedUrl.toPlaybackLogKey()} handle=$handle" }
         handle.takeIf { it != 0L }?.let { current ->
             NativePlayerBridge.clearExternalSubtitles(current)
-            NativePlayerBridge.addSubtitleUrl(current, url)
+            NativePlayerBridge.addSubtitleUrl(current, resolvedUrl)
         }
     }
 

@@ -49,4 +49,33 @@ class PlayerStartupSubtitlesTest {
             merged.map { it.url },
         )
     }
+
+    @Test
+    fun desktopMergeIncludesLocalDownloadedSubtitlesWhenRequested() {
+        val fetched = listOf(
+            AddonSubtitle(
+                id = "addon-en",
+                url = "https://addon.example/en.srt",
+                language = "en",
+                display = "English",
+                addonName = "OpenSubtitles",
+            ),
+        )
+        val merged = mergeStreamAndAddonSubtitles(
+            addonSubtitles = fetched,
+            streamSubtitles = listOf(
+                StreamSubtitle(
+                    url = "file:///storage/Movie.es.srt",
+                    language = "es",
+                    name = "Spanish (Downloaded)",
+                ),
+            ),
+            includeLocalSubtitles = true,
+        )
+
+        assertEquals(
+            listOf("file:///storage/Movie.es.srt", "https://addon.example/en.srt"),
+            merged.map { it.url },
+        )
+    }
 }
